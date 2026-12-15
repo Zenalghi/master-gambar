@@ -24,6 +24,7 @@ class ProsesTransaksiController extends Controller
     {
         $validated = $request->validate([
             'pemeriksa_id' => 'nullable|exists:users,id',
+            'pemeriksa_type' => 'nullable|string|in:user,customer',
             'pihak_penyetujuan' => 'nullable|string|in:vendor,customer',
             'jumlah_gambar' => 'required|integer|min:1|max:4',
             'data_gambar_utama' => 'required|array',
@@ -82,10 +83,13 @@ class ProsesTransaksiController extends Controller
         }
         // ----------------------------------------------------
 
+        $pemeriksaType = $request->input('pemeriksa_type', 'user');
+
         $detail = TransaksiDetail::updateOrCreate(
             ['transaksi_id' => $transaksi->id],
             [
-                'pemeriksa_id' => $request->pemeriksa_id,
+                'pemeriksa_id' => $pemeriksaType === 'customer' ? null : $request->pemeriksa_id,
+                'pemeriksa_type' => $pemeriksaType,
                 'pihak_penyetujuan' => $request->input('pihak_penyetujuan', 'vendor'),
                 'jumlah_gambar' => $request->jumlah_gambar,
                 'data_gambar_utama' => $request->data_gambar_utama,
@@ -131,8 +135,9 @@ class ProsesTransaksiController extends Controller
         $isEditMode = filter_var($request->input('is_edit_mode', false), FILTER_VALIDATE_BOOLEAN);
         $snapshot = $isEditMode ? [] : ($detail->snapshot_data ?? []);
         $pihakPenyetujuan = $request->input('pihak_penyetujuan') ?? ($detail->pihak_penyetujuan ?? 'vendor');
+        $pemeriksaType = $request->input('pemeriksa_type') ?? ($detail->pemeriksa_type ?? 'user');
         $pemeriksaIdRaw = $request->input('pemeriksa_id') ?? $detail->pemeriksa_id;
-        $pemeriksa = $pemeriksaIdRaw ? User::find($pemeriksaIdRaw) : null;
+        $pemeriksa = ($pemeriksaType !== 'customer' && $pemeriksaIdRaw) ? User::find($pemeriksaIdRaw) : null;
         $dataGambarUtama = $detail->data_gambar_utama ?? [];
         $orderedIndependentIds = $detail->ordered_independent_ids ?? [];
         $deskripsiOptional = $detail->deskripsi_optional;
@@ -278,7 +283,7 @@ class ProsesTransaksiController extends Controller
                     return response()->json(['message' => 'File PDF sumber tidak ditemukan.'], 404);
                 }
 
-                $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan);
+                $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan, $pemeriksaType);
                 $pdfContent = $this->generateUncopyablePdfPage($pdfData);
                 if (ob_get_length()) ob_clean();
                 return response($pdfContent, 200)->header('Content-Type', 'application/pdf');
@@ -295,7 +300,7 @@ class ProsesTransaksiController extends Controller
                     foreach ($drawingJobs as $job) {
                         if (!Storage::disk('master_gambar')->exists($job['source_pdf'])) continue;
 
-                        $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan);
+                        $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan, $pemeriksaType);
                         $pdfContent = $this->generateUncopyablePdfPage($pdfData);
                         $tempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('merge_', true) . '.pdf';
                         file_put_contents($tempPath, $pdfContent);
@@ -319,7 +324,7 @@ class ProsesTransaksiController extends Controller
                     $generatedPdfs = [];
                     foreach ($drawingJobs as $job) {
                         if (!Storage::disk('master_gambar')->exists($job['source_pdf'])) continue;
-                        $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan);
+                        $pdfData = $this->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan, $pemeriksaType);
                         $pdfContent = $this->generateUncopyablePdfPage($pdfData);
                         $generatedPdfs[] = ['name' => $job['page'] . '.pdf', 'content' => $pdfContent];
                     }
@@ -404,7 +409,8 @@ class ProsesTransaksiController extends Controller
 
         $detail = $transaksi->detail;
         $snapshot = $detail->snapshot_data ?? [];
-        $pemeriksa = $detail->pemeriksa_id ? User::find($detail->pemeriksa_id) : null;
+        $pemeriksaType = $detail->pemeriksa_type ?? 'user';
+        $pemeriksa = ($pemeriksaType !== 'customer' && $detail->pemeriksa_id) ? User::find($detail->pemeriksa_id) : null;
         $pihakPenyetujuan = $detail->pihak_penyetujuan ?? 'vendor';
         $deskripsiOptional = $detail->deskripsi_optional;
         $descSpace = $detail->desc_space ?? 0;
@@ -494,7 +500,7 @@ class ProsesTransaksiController extends Controller
                 ];
 
                 try {
-                    $pdfData = $controller->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan);
+                    $pdfData = $controller->buildPdfData($job, $transaksi, $pemeriksa, $totalHalaman, $pihakPenyetujuan, $pemeriksaType);
                     $pdfContent = $controller->generateUncopyablePdfPage($pdfData);
                 } catch (\Exception $e) {
                     Log::warning("Gagal generate uncopyable pdf untuk skrb, fallback ke source file: " . $e->getMessage());
@@ -521,13 +527,22 @@ class ProsesTransaksiController extends Controller
         return $gambarUtamaList;
     }
 
-    private function buildPdfData(array $job, Transaksi $transaksi, ?User $pemeriksa, int $totalHalaman, string $pihakPenyetujuan): array
+    private function buildPdfData(array $job, Transaksi $transaksi, ?User $pemeriksa, int $totalHalaman, string $pihakPenyetujuan, string $pemeriksaType = 'user'): array
     {
         // Default (Vendor)
         $namaDigambar = $transaksi->user->name ?? '';
-        $namaDiperiksa = $pemeriksa ? $pemeriksa->name : '';
         $parafDigambarPath = $transaksi->user->signature ? Storage::disk('user_paraf')->path($transaksi->user->signature) : null;
-        $parafDiperiksaPath = ($pemeriksa && $pemeriksa->signature) ? Storage::disk('user_paraf')->path($pemeriksa->signature) : null;
+
+        if ($pemeriksaType === 'customer') {
+            $customer = $transaksi->customer;
+            $namaDiperiksa = $customer?->nama_pemeriksa ?? '';
+            $parafDiperiksaPath = ($customer && $customer->signature_pemeriksa)
+                ? Storage::disk('customer_paraf')->path($customer->signature_pemeriksa)
+                : null;
+        } else {
+            $namaDiperiksa = $pemeriksa ? $pemeriksa->name : '';
+            $parafDiperiksaPath = ($pemeriksa && $pemeriksa->signature) ? Storage::disk('user_paraf')->path($pemeriksa->signature) : null;
+        }
 
         if ($pihakPenyetujuan === 'customer') {
             $customer = $transaksi->customer;

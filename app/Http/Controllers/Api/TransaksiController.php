@@ -70,7 +70,7 @@ class TransaksiController extends Controller
         // 3. Eager Load
         $query->with([
             'user:id,name',
-            'customer:id,nama_pt',
+            'customer:id,nama_pt,nama_pemeriksa,signature_pemeriksa',
             'fPengajuan',
             'masterData.typeEngine',
             'masterData.merk',
@@ -96,7 +96,7 @@ class TransaksiController extends Controller
                     $val = $request->input($key);
                     $query->where(function ($q) use ($val) {
                         $q->where('c_type_chassis.type_chassis', 'like', "%{$val}%")
-                          ->orWhere('c_type_chassis.merek_dagang', 'like', "%{$val}%");
+                            ->orWhere('c_type_chassis.merek_dagang', 'like', "%{$val}%");
                     });
                 } else {
                     $query->where($column, 'like', '%' . $request->input($key) . '%');
